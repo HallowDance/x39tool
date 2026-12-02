@@ -1,6 +1,6 @@
 """Config library for the Temu "X-39 Pro" (Puya 36b7:fd13), a Redragon M908 protocol clone.
 
-Protocol (feature reports on the 0xFFA0 interface, see NOTES.md):
+Protocol (feature reports on the 0xFFA0 interface, see PROTOCOL.md):
   02 f5 00                      start session (required before every command batch)
   02 f2 <lo> <hi> <len>         read <len> (<=8) bytes; reply via GET_FEATURE 2, data at [7:]
   02 f3 <lo> <hi> <len> 0 0 0 d write <len> (<=8) bytes; a write ends read access until next f5
@@ -10,7 +10,9 @@ import os, time, hidio
 
 SETF = lambda n: hidio._ioc(3, 0x06, n)
 
-MEM_SIZE = 0x480                       # config area we manage (0x000-0x47f)
+CONFIG_SIZE = 0x478                    # settings (0x000-0x477); older backups are 0x480 bytes
+MACRO_BASE, MACRO_SIZE, MACRO_COUNT = 0x478, 0xc8, 15   # macro n at MACRO_BASE + n * MACRO_SIZE
+MEM_SIZE = MACRO_BASE + MACRO_SIZE * MACRO_COUNT        # area we manage (0x000-0x102f)
 BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backup')
 
 ACTIVE_PROFILE = 0x2c
@@ -42,8 +44,9 @@ MOUSE_ACTIONS = {  # 4-byte button codes (from mouse_m908, matching this mouse's
     'Volume down': (0x8e, 0x01, 0xea, 0), 'Mute': (0x8e, 0x01, 0xe2, 0),
     'Disabled': (0, 0, 0, 0),
 }
-KEY_CODE = 0x90  # 90 <modifier mask> <HID usage> 00
-MODIFIERS = {'Ctrl': 0x01, 'Shift': 0x02, 'Alt': 0x04, 'Super': 0x08}
+KEY_CODE = 0x90  # 90 00 <HID usage> 00: one key only, the firmware ignores bytes 1 and 3 (no modifier mask)
+MACRO_CODE = 0x91  # 91 <macro 0-14> <times> 00 plays a macro; key combos like Shift+c need one
+MODIFIER_KEYS = {'Ctrl': 0xe0, 'Shift': 0xe1, 'Alt': 0xe2, 'Super': 0xe3}
 
 def _hid_keys():
     keys = {chr(ord('a') + i): 0x04 + i for i in range(26)}
@@ -57,6 +60,8 @@ def _hid_keys():
                  'Down': 0x51, 'Up': 0x52, 'KP/': 0x54, 'KP*': 0x55, 'KP-': 0x56, 'KP+': 0x57,
                  'KPEnter': 0x58, **{f'KP{d}': 0x59 + d - 1 for d in range(1, 10)}, 'KP0': 0x62,
                  'KP.': 0x63})
+    keys.update(MODIFIER_KEYS)
+    keys.update({'R' + name: usage + 4 for name, usage in MODIFIER_KEYS.items()})
     return keys
 HID_KEYS = _hid_keys()
 HID_NAMES = {v: k for k, v in HID_KEYS.items()}
@@ -71,18 +76,99 @@ POLLING_RATES = {125: 8, 250: 4, 500: 2, 1000: 1}
 def describe_button(code):
     code = tuple(code)
     if code[0] == KEY_CODE:
-        mods = [n for n, bit in MODIFIERS.items() if code[1] & bit]
-        return '+'.join(mods + [HID_NAMES.get(code[2], f'key 0x{code[2]:02x}')])
+        return HID_NAMES.get(code[2], f'key 0x{code[2]:02x}')
+    if code[0] == MACRO_CODE and code[1] < MACRO_COUNT:
+        return f'Macro {code[1] + 1}' + (f' ×{code[2]}' if code[2] > 1 else '')
     for name, c in MOUSE_ACTIONS.items():
         if c[0] == code[0] and (c[0] not in (0x8e, 0x9b) or c[1:3] == code[1:3]):
             return name
     return 'Unknown (' + ' '.join(f'{b:02x}' for b in code) + ')'
 
-def key_code(key, mods=()):
-    mask = 0
-    for m in mods:
-        mask |= MODIFIERS[m]
-    return (KEY_CODE, mask, HID_KEYS[key], 0)
+def key_code(key):
+    return (KEY_CODE, 0, HID_KEYS[key], 0)
+
+def macro_code(n, times=1):
+    """Button code that plays macro n (0-based) `times` times (only 1 is verified on the device)."""
+    return (MACRO_CODE, n, times, 0)
+
+
+# Macro events, 3 bytes each: 84 k 00 key down, 04 k 00 key up, 06 t 00 delay t × 10 ms,
+# 81 m 00 / 01 m 00 mouse button down/up (M908 values, unverified here). 00 or ff ends the macro.
+MACRO_UNIT_MS = 10
+MACRO_MAX_EVENTS = MACRO_SIZE // 3
+MOUSE_MACRO_BUTTONS = {'mouse_left': 0x01, 'mouse_right': 0x02, 'mouse_middle': 0x04,
+                       'mouse_back': 0x08, 'mouse_forward': 0x10}
+MOUSE_MACRO_NAMES = {v: k for k, v in MOUSE_MACRO_BUTTONS.items()}
+
+def decode_macro(data):
+    """Macro bytes -> list of (action, arg): ('down'|'up', key name) or ('delay', ms)."""
+    events = []
+    for i in range(0, len(data) - 2, 3):
+        op, arg = data[i], data[i + 1]
+        if op in (0x00, 0xff):
+            break
+        if op in (0x84, 0x04):
+            events.append(('down' if op == 0x84 else 'up', HID_NAMES.get(arg, f'0x{arg:02x}')))
+        elif op in (0x81, 0x01) and arg in MOUSE_MACRO_NAMES:
+            events.append(('down' if op == 0x81 else 'up', MOUSE_MACRO_NAMES[arg]))
+        elif op == 0x06:
+            events.append(('delay', arg * MACRO_UNIT_MS))
+        else:
+            events.append(('raw', data[i:i + 3].hex(' ')))
+    return events
+
+def encode_macro(events):
+    out = bytearray()
+    for action, arg in events:
+        if action == 'delay':
+            ms = round(arg / MACRO_UNIT_MS)
+            while ms > 0:  # one event holds at most 255 × 10 ms
+                out += bytes([0x06, min(ms, 255), 0]); ms -= 255
+        elif arg in MOUSE_MACRO_BUTTONS:
+            out += bytes([0x81 if action == 'down' else 0x01, MOUSE_MACRO_BUTTONS[arg], 0])
+        else:
+            out += bytes([0x84 if action == 'down' else 0x04, HID_KEYS[arg], 0])
+    if len(out) > MACRO_SIZE:
+        raise ValueError(f'Macro too long: at most {MACRO_MAX_EVENTS} events.')
+    return bytes(out.ljust(MACRO_SIZE, b'\0'))
+
+def format_macro(events):
+    return '\n'.join(f'{a} {b}' for a, b in events)
+
+def parse_macro(text):
+    """One event per line: 'down <key>', 'up <key>', 'press <key>' (down + up) or 'delay <ms>'."""
+    events = []
+    for n, line in enumerate(text.splitlines(), 1):
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) != 2:
+            raise ValueError(f'Line {n}: expected "<action> <key or ms>".')
+        action, arg = parts[0].lower(), parts[1]
+        if action == 'delay':
+            if not arg.isdigit() or not 10 <= int(arg) <= 60000:
+                raise ValueError(f'Line {n}: delay must be 10–60000 ms.')
+            events.append(('delay', int(arg)))
+        elif action in ('down', 'up', 'press'):
+            if arg not in HID_KEYS and arg not in MOUSE_MACRO_BUTTONS:
+                raise ValueError(f'Line {n}: unknown key "{arg}".')
+            events += [('down', arg), ('up', arg)] if action == 'press' else [(action, arg)]
+        else:
+            raise ValueError(f'Line {n}: unknown action "{action}".')
+    return events
+
+def describe_macro(events):
+    """Short label: 'Shift+c' for a key combo, otherwise the events in a row."""
+    downs = [k for a, k in events if a == 'down']
+    if downs and [a for a, _ in events if a != 'delay'] == ['down'] * len(downs) + ['up'] * len(downs) \
+            and [k for a, k in events if a == 'up'] == downs[::-1]:
+        return '+'.join(downs)
+    return ', '.join(f'{a} {k}' for a, k in events) or '(empty)'
+
+def combo_macro(key, mods, hold_ms=100):
+    """Events for a key combo such as Shift+c: modifiers down, key down, hold, key up, modifiers up."""
+    return ([('down', m) for m in mods] + [('down', key), ('delay', hold_ms), ('up', key)]
+            + [('up', m) for m in reversed(mods)])
 
 
 class Mouse:
@@ -184,6 +270,15 @@ class Config:
     def set_button(self, p, slot, code):
         a = PROFILE_BASES[p] + P_BUTTONS + BUTTON_SIZE * slot
         self.mem[a:a + 4] = bytes(code)
+
+    def macro(self, n):
+        a = MACRO_BASE + MACRO_SIZE * n
+        return decode_macro(self.mem[a:a + MACRO_SIZE])
+
+    def set_macro(self, n, events):
+        """Macros are shared by all profiles."""
+        a = MACRO_BASE + MACRO_SIZE * n
+        self.mem[a:a + MACRO_SIZE] = encode_macro(events)
 
     def lighting(self, p):
         a = LIGHTING[p]

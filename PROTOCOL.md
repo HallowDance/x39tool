@@ -48,6 +48,8 @@ Changes take effect immediately, with no replug needed.
 | base + `0x04 + 6i` | DPI stage *i*: `enabled, X lo, X hi, Y lo, Y hi, 00`. Defaults are levels 5/10/20/30/40; the DPI per level is not calibrated. |
 | base + `0x42 + 4s` | Button slot *s* (24 slots, 4 bytes each) |
 | `0x448 + 8p` | Lighting per profile: `80, R, G, B, mode, speed, mode2, brightness` |
+| `0x478 + 0xc8·n` | Macro *n* (0–14), 200 bytes each, shared by all profiles. Slot 0 verified, 1–14 follow the M908 layout. |
+| `0x1030–0x1417` | Readable, erased (`ff`). Reads at `0x1418` and above return a stale reply. |
 
 ### Button slots
 0 left, 1 right, 2 middle, 3 fire, 4 DPI+, 5 DPI−, 6–17 side buttons 1–12, 18 top button, 19–21 unused, 22 scroll up, 23 scroll down.
@@ -55,7 +57,30 @@ Changes take effect immediately, with no replug needed.
 ### Button codes (4 bytes)
 `81` left, `82` right, `83` middle, `84` back, `85` forward, `88` DPI cycle, `89` DPI−, `8a` DPI+, `8b`/`8c` scroll up/down,
 `8d` profile switch, `94`/`95` profile ±, `99 81 03 0a` fire (3× left), `9b 04` LED mode switch, `9b 01` DPI LED toggle,
-`8e 01 <usage>` media key, `90 <modifier mask> <HID usage> 00` keyboard key (mask: 1 Ctrl, 2 Shift, 4 Alt, 8 Super), `00` disabled.
+`8e 01 <usage>` media key, `90 00 <HID usage> 00` keyboard key, `91 <macro n> <times> 00` play macro, `00` disabled.
+
+`90` sends exactly one key. **There is no modifier mask:** unlike the M908 notes, this firmware ignores bytes 1
+and 3 (tested `90 02 06 00`, `90 00 06 02`, `90 e1 06 00`, `90 20 06 00`, `90 00 06 e1`: all send plain `c`).
+A modifier usage in byte 2 sends that modifier alone (tested `90 02 e1 06`: sends only `e1`, left Shift). Key combos need a macro.
+
+`91 n 01 00` plays macro *n* once (verified). From the M908 decoder, unverified here: `91 n k 00` plays it *k*
+times, `91 40+n 01 00` repeats until pressed again, `91 80+n 01 00` repeats while held.
+A button bound to an erased (`ff`) macro sends nothing.
+
+### Macros
+Macro data is a list of 3-byte events, zero-padded to 200 bytes (at most 66 events):
+
+| Event | Meaning |
+|---|---|
+| `84 <usage> 00` | Key down (modifiers are usages `e0`–`e7`) |
+| `04 <usage> 00` | Key up |
+| `06 <t> 00` | Delay *t* × 10 ms (verified: `06 0a 00` holds 100 ms) |
+| `81 <mask> 00` / `01 <mask> 00` | Mouse button down / up, mask 1 left, 2 right, 4 middle, 8 back, 16 forward (M908, unverified) |
+| `00` | End (padding) |
+
+Erased slots read as `ff`, so always pad with `00`. Shift+c (verified on the keyboard interface):
+`84 e1 00  84 06 00  06 0a 00  04 06 00  04 e1 00`, which the mouse sends as reports
+`02 00 00…`, `02 00 06…`, `02 00 00…`, `00 00 00…`.
 
 ### Lighting (this firmware's own values, NOT the M908 table)
 - `mode` / `mode2`: `00/03` off, `01/01` solid colour, `02/01` breathing, `03/01` rainbow, `04/01` blinking

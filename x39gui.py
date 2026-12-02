@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Simple GUI for the Temu X-39 Pro (36b7:fd13): DPI, lighting, button remapping, polling rate."""
+"""Simple GUI for the Temu X-39 Pro (36b7:fd13): DPI, lighting, button remapping, macros, polling rate."""
 import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 import x39
@@ -8,11 +8,12 @@ DPI_UNIT = 100  # raw level -> DPI (uncalibrated estimate)
 
 
 class ButtonDialog(tk.Toplevel):
-    """Pick a mouse action or a keyboard key (+ modifiers) for one button slot."""
+    """Pick a mouse action, a keyboard key or a macro for one button slot."""
     def __init__(self, master, title, code):
         super().__init__(master)
         self.title(title); self.resizable(False, False); self.result = None
-        self.kind = tk.StringVar(value='key' if code[0] == x39.KEY_CODE else 'mouse')
+        kinds = {x39.KEY_CODE: 'key', x39.MACRO_CODE: 'macro'}
+        self.kind = tk.StringVar(value=kinds.get(code[0], 'mouse'))
         frm = ttk.Frame(self, padding=12); frm.pack(fill='both')
 
         ttk.Radiobutton(frm, text='Mouse / media action', variable=self.kind, value='mouse').grid(row=0, column=0, sticky='w')
@@ -25,13 +26,18 @@ class ButtonDialog(tk.Toplevel):
         self.key = ttk.Combobox(frm, values=list(x39.HID_KEYS), state='readonly', width=12)
         self.key.grid(row=1, column=1, sticky='w', pady=2)
         self.key.set(x39.HID_NAMES.get(code[2], 'a') if code[0] == x39.KEY_CODE else 'a')
-        self.mods = {}
-        for i, (name, bit) in enumerate(x39.MODIFIERS.items()):
-            v = tk.BooleanVar(value=code[0] == x39.KEY_CODE and bool(code[1] & bit))
-            ttk.Checkbutton(frm, text=name, variable=v).grid(row=2, column=1 + i, sticky='w')
-            self.mods[name] = v
+        ttk.Radiobutton(frm, text='Macro', variable=self.kind, value='macro').grid(row=2, column=0, sticky='w')
+        self.macro = ttk.Combobox(frm, values=[f'Macro {i + 1}' for i in range(x39.MACRO_COUNT)], state='readonly', width=12)
+        self.macro.grid(row=2, column=1, sticky='w', pady=2)
+        is_macro = code[0] == x39.MACRO_CODE and code[1] < x39.MACRO_COUNT
+        self.macro.current(code[1] if is_macro else 0)
+        ttk.Label(frm, text='times').grid(row=2, column=3, sticky='e', padx=(8, 2))
+        self.times = tk.IntVar(value=code[2] if is_macro and code[2] else 1)
+        ttk.Spinbox(frm, from_=1, to=255, textvariable=self.times, width=4).grid(row=2, column=4, sticky='w')
+        ttk.Label(frm, text='Key combos such as Shift+c need a macro (Macros tab): the mouse\n'
+                            'sends only one key per button.', foreground='gray').grid(row=3, column=0, columnspan=5, sticky='w', pady=(6, 0))
 
-        btns = ttk.Frame(frm); btns.grid(row=3, column=0, columnspan=5, sticky='e', pady=(10, 0))
+        btns = ttk.Frame(frm); btns.grid(row=4, column=0, columnspan=5, sticky='e', pady=(10, 0))
         ttk.Button(btns, text='Cancel', command=self.destroy).pack(side='right')
         ttk.Button(btns, text='OK', command=self.ok).pack(side='right', padx=6)
         self.transient(master); self.grab_set(); self.wait_window()
@@ -39,8 +45,16 @@ class ButtonDialog(tk.Toplevel):
     def ok(self):
         if self.kind.get() == 'mouse':
             self.result = x39.MOUSE_ACTIONS[self.action.get()]
+        elif self.kind.get() == 'key':
+            self.result = x39.key_code(self.key.get())
         else:
-            self.result = x39.key_code(self.key.get(), [m for m, v in self.mods.items() if v.get()])
+            try:
+                times = self.times.get()
+            except tk.TclError:
+                times = 0
+            if not 1 <= times <= 255:
+                messagebox.showerror('Invalid setting', 'Times must be 1–255.', parent=self); return
+            self.result = x39.macro_code(self.macro.current(), times)
         self.destroy()
 
 
@@ -60,7 +74,7 @@ class App(tk.Tk):
         self.active.pack(side='left', padx=4)
 
         nb = ttk.Notebook(self); nb.pack(fill='both', padx=12)
-        self.build_dpi(nb); self.build_lighting(nb); self.build_buttons(nb)
+        self.build_dpi(nb); self.build_lighting(nb); self.build_buttons(nb); self.build_macros(nb)
 
         bottom = ttk.Frame(self, padding=(12, 10)); bottom.pack(fill='x')
         ttk.Button(bottom, text='Apply to mouse', command=self.apply).pack(side='right')
@@ -151,6 +165,70 @@ class App(tk.Tk):
             self.pending_buttons[(p, slot)] = d.result
             self.button_labels[slot].config(text=x39.describe_button(d.result) + ' *')
 
+    def build_macros(self, nb):
+        f = ttk.Frame(nb, padding=12); nb.add(f, text='Macros')
+        ttk.Label(f, text='Macros are shared by all profiles. Assign one to a button on the Buttons tab.',
+                  foreground='gray').grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 6))
+        self.macro_list = tk.Listbox(f, height=15, width=30, exportselection=False)
+        self.macro_list.grid(row=1, column=0, rowspan=3, sticky='ns', padx=(0, 10))
+        self.macro_list.bind('<<ListboxSelect>>', lambda e: self.select_macro())
+        self.macro_text = tk.Text(f, width=28, height=12, undo=True)
+        self.macro_text.grid(row=1, column=1, sticky='nsew')
+        self.macro_text.bind('<<Modified>>', self._macro_edited)
+        ttk.Label(f, text='One event per line: down <key>, up <key>,\npress <key> (down + up), delay <ms>.\n'
+                          'Keys as on the Buttons tab, e.g. Shift, c, F5.', foreground='gray', justify='left'
+                  ).grid(row=2, column=1, sticky='w', pady=4)
+        combo = ttk.Frame(f); combo.grid(row=3, column=1, sticky='w')
+        ttk.Label(combo, text='Key combo:').grid(row=0, column=0, columnspan=4, sticky='w')
+        self.combo_mods = {}
+        for i, name in enumerate(x39.MODIFIER_KEYS):
+            v = tk.BooleanVar(value=name == 'Shift')
+            ttk.Checkbutton(combo, text=name, variable=v).grid(row=1, column=i, sticky='w')
+            self.combo_mods[name] = v
+        self.combo_key = ttk.Combobox(combo, values=list(x39.HID_KEYS), state='readonly', width=8)
+        self.combo_key.grid(row=2, column=0, columnspan=2, sticky='w', pady=2); self.combo_key.set('a')
+        ttk.Button(combo, text='Fill', command=self.fill_combo).grid(row=2, column=2, columnspan=2, sticky='w')
+        self.pending_macros, self.macro_sel = {}, 0
+
+    def _macro_events(self, n):
+        return self.pending_macros.get(n, x39.format_macro(self.cfg.macro(n)))
+
+    def refresh_macros(self):
+        for n in range(x39.MACRO_COUNT):
+            try:
+                text = x39.describe_macro(x39.parse_macro(self._macro_events(n)))
+            except ValueError:
+                text = '(invalid)'
+            label = f'{n + 1:>2}  {text[:24]}' + (' *' if n in self.pending_macros else '')
+            if self.macro_list.size() > n: self.macro_list.delete(n)
+            self.macro_list.insert(n, label)
+        if self.macro_sel is not None:
+            self.macro_list.selection_set(self.macro_sel)
+
+    def select_macro(self):
+        sel = self.macro_list.curselection()
+        if not sel: return
+        self.macro_sel = sel[0]
+        self.macro_text.delete('1.0', 'end'); self.macro_text.insert('1.0', self._macro_events(self.macro_sel))
+        self.macro_text.edit_modified(False)
+
+    def _macro_edited(self, _event):
+        if not self.macro_text.edit_modified() or self.macro_sel is None: return
+        self.macro_text.edit_modified(False)
+        n, text = self.macro_sel, self.macro_text.get('1.0', 'end-1c')
+        if text.strip() == x39.format_macro(self.cfg.macro(n)):
+            self.pending_macros.pop(n, None)
+        else:
+            self.pending_macros[n] = text
+        self.refresh_macros()
+
+    def fill_combo(self):
+        if self.macro_sel is None:
+            messagebox.showinfo('Macros', 'Pick a macro slot first.'); return
+        mods = [m for m, v in self.combo_mods.items() if v.get()]
+        self.macro_text.delete('1.0', 'end')
+        self.macro_text.insert('1.0', x39.format_macro(x39.combo_macro(self.combo_key.get(), mods)))
+
     # ---------- data ----------
     def load(self):
         try:
@@ -158,11 +236,11 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror('Read failed', str(e)); return
         self.cfg = x39.Config(self.mem)
-        self.pending_buttons = {}
+        self.pending_buttons, self.pending_macros = {}, {}
         if self.profile.current() < 0:
             self.profile.current(self.cfg.active_profile)
         self.active.current(self.cfg.active_profile)
-        self.refresh()
+        self.refresh(); self.refresh_macros(); self.select_macro()
         self.set_status('Loaded settings from mouse.')
 
     def refresh(self):
@@ -194,6 +272,11 @@ class App(tk.Tk):
         new.set_lighting(p, color=self.color, speed=9 - self.speed.get(), brightness=self.bright.get())
         for (bp, slot), code in self.pending_buttons.items():
             new.set_button(bp, slot, code)
+        for n, text in self.pending_macros.items():
+            try:
+                new.set_macro(n, x39.parse_macro(text))
+            except ValueError as e:
+                raise ValueError(f'Macro {n + 1}: {e}')
         new.active_profile = self.active.current()
         return bytes(new.mem)
 
@@ -219,11 +302,13 @@ class App(tk.Tk):
                                           filetypes=[('Backups', '*.bin')])
         if not path: return
         data = open(path, 'rb').read()
-        if len(data) < x39.MEM_SIZE:
+        if len(data) < x39.CONFIG_SIZE:
             messagebox.showerror('Restore', 'Not a full settings backup (made by this tool).'); return
+        # backups made before macro support stop at 0x480; their last 8 bytes are macro 1's start, so skip them
+        data = data[:x39.MEM_SIZE] if len(data) >= x39.MEM_SIZE else data[:x39.CONFIG_SIZE]
         if not messagebox.askyesno('Restore', f'Write {path.split("/")[-1]} to the mouse?'): return
         try:
-            n = self.mouse.write_changes(self.mem, data[:x39.MEM_SIZE])
+            n = self.mouse.write_changes(self.mem, data)
         except Exception as e:
             messagebox.showerror('Restore failed', str(e)); return
         self.load(); self.set_status(f'Restored backup ({n} writes, verified).')

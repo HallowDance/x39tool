@@ -17,8 +17,9 @@ A Linux configurator (GUI + Python library) for a cheap MMO gaming mouse that id
 > version that no official software recognises. Check with `lsusb | grep 36b7:fd13`.
 
 Features: DPI stages (enable, level, current stage), polling rate, lighting (off / solid / breathing /
-rainbow / blinking, colour, speed, brightness), button remapping (mouse functions, media keys, keyboard keys
-with modifiers) and active profile, for all 5 on-board profiles. Settings are stored on the mouse.
+rainbow / blinking, colour, speed, brightness), button remapping (mouse functions, media keys, keyboard keys,
+macros), 15 on-board macros (key combos such as Shift+c, key sequences with delays) and active profile, for
+all 5 on-board profiles. Settings are stored on the mouse.
 
 ## Setup
 
@@ -45,6 +46,18 @@ to `backup/`. **Restore backup…** writes one back. Left click cannot be remapp
 
 Close any other program that talks to the mouse while applying settings.
 
+### Key combos and macros
+
+A button set to a keyboard key sends exactly one key: the firmware has no modifier field, so Shift+c,
+Ctrl+F5 and the like need a macro:
+
+1. On the **Macros** tab, pick a slot. Tick the modifiers, choose the key and click **Fill**, or type events
+   yourself, one per line: `down <key>`, `up <key>`, `press <key>` (down + up), `delay <ms>` (10 ms steps).
+2. On the **Buttons** tab, set the button to **Macro** and pick that slot.
+3. Click **Apply to mouse**.
+
+The 15 macros are shared by all profiles. A macro holds at most 66 events.
+
 ## Files
 
 | | |
@@ -53,14 +66,15 @@ Close any other program that talks to the mouse while applying settings.
 | `x39.py` | Library: session/read/write protocol, memory map, code tables |
 | `hidio.py` | hidraw lookup and feature-report ioctls |
 | `PROTOCOL.md` | Protocol and memory-map notes |
-| `research/` | Scripts used while reverse-engineering (event listener, write probe, lighting watcher, brightness test) |
+| `research/` | Scripts used while reverse-engineering (event listener, write probe, lighting watcher, brightness test, keyboard-report capture) |
 | `71-x39.rules` | udev rule for hidraw access |
 
 ## Not done / unverified
 
 - The DPI per level is not calibrated. The GUI shows level × 100 as a rough estimate.
 - The polling-rate dropdown and switching the active profile from the GUI have not been tested on the device.
-- Macros are not supported.
+- Macros: only macro slot 1, keyboard events, delays and "play once" were tested on the device. Slots 2–15,
+  mouse-button events and repeat counts above 1 follow the M908 layout but are unverified.
 
 ## Development note
 
