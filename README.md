@@ -40,6 +40,10 @@ Then unplug and replug the mouse.
 python3 x39gui.py
 ```
 
+![Buttons tab](docs/screenshots/3-buttons.png)
+
+More screenshots in [`docs/screenshots/`](docs/screenshots/).
+
 Pick the profile to edit, change settings and click **Apply to mouse**. Only changed bytes are written, and
 each write is verified by reading it back. Before the first change in a session, the full settings area is saved
 to `backup/`. **Restore backup…** writes one back. Left click cannot be remapped, so you can't lock yourself out.
@@ -66,6 +70,7 @@ The 15 macros are shared by all profiles. A macro holds at most 66 events.
 | `x39.py` | Library: session/read/write protocol, memory map, code tables |
 | `hidio.py` | hidraw lookup and feature-report ioctls |
 | `PROTOCOL.md` | Protocol and memory-map notes |
+| `docs/screenshots.py` | Renders the GUI against a fake mouse and saves the screenshots in `docs/screenshots/` (needs `xvfb-run` and ImageMagick) |
 | `research/` | Scripts used while reverse-engineering (event listener, write probe, lighting watcher, brightness test, keyboard-report capture) |
 | `71-x39.rules` | udev rule for hidraw access |
 
